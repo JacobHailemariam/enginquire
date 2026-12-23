@@ -293,6 +293,25 @@ body.mt-full .card-halo{ animation:none; }
   z-index:0; pointer-events:none; display:block;
   opacity:0.85;
 }
+/* The snowflake pointer: its own small layer, moved by transform on every
+   mousemove, so it never waits on the background canvas. Same look as before:
+   a dark disc so the grid doesn't show through, a light-blue halo, and the
+   slowly turning flake. */
+.flake-pointer{
+  position:fixed; left:0; top:0; width:116px; height:116px; margin:-58px 0 0 -58px;
+  z-index:0; pointer-events:none; opacity:0; transition:opacity .2s ease;
+  will-change:transform; contain:strict;
+  background:
+    radial-gradient(closest-side, rgba(120,195,255,0.6) 0%, rgba(90,170,255,0.22) 45%, rgba(90,170,255,0) 100%),
+    radial-gradient(closest-side, rgba(10,20,16,0.95) 0%, rgba(10,20,16,0.75) 48%, rgba(10,20,16,0) 69%);
+  background-blend-mode: screen, normal;
+}
+.flake-pointer svg{
+  position:absolute; left:50%; top:50%; width:60px; height:60px; margin:-30px 0 0 -30px;
+  overflow:visible; filter:drop-shadow(0 0 5px rgba(120,195,255,0.9));
+  animation:flakePointerSpin 14.5s linear infinite;
+}
+@keyframes flakePointerSpin{ to{ transform:rotate(360deg); } }
 .hero-aura{
   position:absolute; inset:-20% -10% -20% -10%; z-index:0; pointer-events:none;
   background:
@@ -1893,7 +1912,9 @@ const QZ=(function(){
   var canvas = document.getElementById('mathFieldGlobal');
   if(!canvas) return;
   var ctx = canvas.getContext('2d');
-  var DPR = Math.min(window.devicePixelRatio || 1, 2);
+  // The grid is a soft background at 85% opacity, so it is drawn at 1x even on
+  // high-DPI screens. At 2x it had four times the pixels to repaint every frame.
+  var DPR = 1;
   var W=0, H=0, cols=0, rows=0, SP=46;
   var pts = [];
   var mouse = {x:-9999, y:-9999, active:false};
@@ -1905,6 +1926,19 @@ const QZ=(function(){
   var ripples = [];
   var lastMx=null, lastMy=null;
 
+  // Glow is drawn in LEVELS steps so every segment at the same brightness goes
+  // into one path and one stroke(), instead of one stroke() per segment.
+  var LEVELS = 10;
+  var lvlGlow = [], lvlTerra = [], lvlTeal = [], lvlDot = [];
+  for(var L=0; L<LEVELS; L++){
+    var lg = Math.max(0.04, L/(LEVELS-1));
+    lvlGlow.push(lg);
+    lvlTerra.push('rgba('+TERRA+','+(lg*0.85).toFixed(3)+')');
+    lvlTeal.push('rgba('+TEAL+','+(lg*0.7).toFixed(3)+')');
+    lvlDot.push('rgba(255,150,150,'+Math.min(1, lg*1.2).toFixed(3)+')');
+  }
+  function level(g){ var l = Math.round(g*(LEVELS-1)); return l<0?0:(l>=LEVELS?LEVELS-1:l); }
+
   function build(){
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = W*DPR; canvas.height = H*DPR;
@@ -1914,33 +1948,38 @@ const QZ=(function(){
     pts = [];
     for(var r=0;r<rows;r++){
       for(var c=0;c<cols;c++){
-        pts.push({ ox:c*SP-SP, oy:r*SP-SP, x:c*SP-SP, y:r*SP-SP, c:c, r:r });
+        pts.push({ ox:c*SP-SP, oy:r*SP-SP, x:c*SP-SP, y:r*SP-SP, c:c, r:r, g:0.04 });
       }
     }
   }
 
   function idx(c,r){ return r*cols+c; }
 
-  // draws a 6-point snowflake centered at (cx,cy), radius r, rotated by rot
-  function drawFlake(cx, cy, r, rot){
-    ctx.save();
-    ctx.translate(cx, cy); ctx.rotate(rot);
-    ctx.strokeStyle='rgba(185,225,255,0.95)';
-    ctx.lineWidth=2; ctx.lineCap='round';
-    ctx.shadowColor='rgba(120,195,255,0.9)'; ctx.shadowBlur=10;
+  // ── The snowflake pointer ────────────────────────────────────────────────
+  // A small element of its own, moved straight from the mouse event with a
+  // GPU transform. It no longer waits for the full-screen grid to redraw, so
+  // it keeps up with the hand even when the background is busy.
+  var pointer = null;
+  function flakePath(r){
+    var d = '';
     for(var a=0;a<6;a++){
-      ctx.rotate(Math.PI/3);
-      ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(0,-r); ctx.stroke();
-      // barbs
-      [0.45, 0.7, 0.9].forEach(function(f){
+      var ang = a*Math.PI/3, ca = Math.cos(ang), sa = Math.sin(ang);
+      function pt(x,y){ return (x*ca - y*sa).toFixed(2)+' '+(x*sa + y*ca).toFixed(2); }
+      d += 'M0 0L'+pt(0,-r);
+      [0.45,0.7,0.9].forEach(function(f){
         var y=-r*f, bl=r*0.26;
-        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(bl*0.7,y+bl*0.7); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(-bl*0.7,y+bl*0.7); ctx.stroke();
+        d += 'M'+pt(0,y)+'L'+pt(bl*0.7,y+bl*0.7)+'M'+pt(0,y)+'L'+pt(-bl*0.7,y+bl*0.7);
       });
     }
-    ctx.fillStyle='rgba(235,245,255,0.95)';
-    ctx.beginPath(); ctx.arc(0,0,2.4,0,6.283); ctx.fill();
-    ctx.restore();
+    return d;
+  }
+  function makePointer(){
+    var el = document.createElement('div');
+    el.className = 'flake-pointer';
+    el.setAttribute('aria-hidden','true');
+    el.innerHTML = '<svg viewBox="-30 -30 60 60"><path d="'+flakePath(26)+'" fill="none" stroke="rgba(185,225,255,0.95)" stroke-width="2" stroke-linecap="round"/><circle r="2.4" fill="rgba(235,245,255,0.95)"/></svg>';
+    canvas.parentNode.insertBefore(el, canvas.nextSibling);
+    return el;
   }
 
   function frame(){
@@ -1963,6 +2002,7 @@ const QZ=(function(){
     for(var ti=trail.length-1; ti>=0; ti--){ trail[ti].life -= 0.05; if(trail[ti].life<=0) trail.splice(ti,1); }
     for(var ri=ripples.length-1; ri>=0; ri--){ var rp=ripples[ri]; rp.rad += 7; rp.life -= 0.014; if(rp.life<=0||rp.rad>rp.max) ripples.splice(ri,1); }
 
+    // Move the points (unchanged), then work out each point's glow once.
     for(var i=0;i<pts.length;i++){
       var p = pts[i];
       var wave = Math.sin((p.ox*0.018)+(t)) * 12 + Math.cos((p.oy*0.02)-(t*0.8)) * 12;
@@ -1981,12 +2021,12 @@ const QZ=(function(){
         }
       }
       for(var k=0;k<ripples.length;k++){
-        var rp=ripples[k];
-        var rdx=p.ox-rp.x, rdy=p.oy-rp.y;
+        var rq=ripples[k];
+        var rdx=p.ox-rq.x, rdy=p.oy-rq.y;
         var rd=Math.sqrt(rdx*rdx+rdy*rdy);
-        var band = Math.abs(rd - rp.rad);
+        var band = Math.abs(rd - rq.rad);
         if(band < 46){
-          var infl = (1 - band/46) * rp.life * 34;
+          var infl = (1 - band/46) * rq.life * 34;
           var ra = Math.atan2(rdy,rdx);
           tx += Math.cos(ra)*infl;
           ty += Math.sin(ra)*infl;
@@ -1995,86 +2035,77 @@ const QZ=(function(){
 
       p.x += (tx - p.x)*0.14;
       p.y += (ty - p.y)*0.14;
+
+      var glow = 0.04;
+      if(mouse.active){
+        var mdx=p.x-mouse.x, mdy=p.y-mouse.y;
+        var md=Math.sqrt(mdx*mdx+mdy*mdy);
+        glow = Math.max(0.04, 0.9*(1 - Math.min(md/340,1)));
+      }
+      for(var k2=0;k2<ripples.length;k2++){
+        var rp2=ripples[k2];
+        var rd2=Math.hypot(p.x-rp2.x, p.y-rp2.y);
+        if(Math.abs(rd2-rp2.rad) < 40){ glow += (1-Math.abs(rd2-rp2.rad)/40)*rp2.life*0.7; }
+      }
+      p.g = glow>1 ? 1 : glow;
     }
 
-    ctx.lineWidth = 1;
     ctx.lineCap='round';
     ctx.globalCompositeOperation = 'lighter';
 
+    // Bucket every segment and dot by glow level...
+    var hz=[], vt=[], dt=[];
+    for(var L2=0; L2<LEVELS; L2++){ hz.push([]); vt.push([]); dt.push([]); }
     for(var r=0;r<rows;r++){
       for(var c=0;c<cols;c++){
-        var p = pts[idx(c,r)];
-        var glow = 0.04;
-        if(mouse.active){
-          var mdx=p.x-mouse.x, mdy=p.y-mouse.y;
-          var md=Math.sqrt(mdx*mdx+mdy*mdy);
-          glow = Math.max(0.04, 0.9*(1 - Math.min(md/340,1)));
-        }
-        for(var k2=0;k2<ripples.length;k2++){
-          var rp2=ripples[k2];
-          var rd2=Math.hypot(p.x-rp2.x, p.y-rp2.y);
-          if(Math.abs(rd2-rp2.rad) < 40){ glow += (1-Math.abs(rd2-rp2.rad)/40)*rp2.life*0.7; }
-        }
-        if(glow>1) glow=1;
-        var lw = 0.6 + glow*1.8; ctx.lineWidth = lw;
-        if(c<cols-1){
-          var q=pts[idx(c+1,r)];
-          ctx.strokeStyle='rgba('+TERRA+','+(glow*0.85).toFixed(3)+')';
-          ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y); ctx.stroke();
-        }
-        if(r<rows-1){
-          var s=pts[idx(c,r+1)];
-          ctx.strokeStyle='rgba('+TEAL+','+(glow*0.7).toFixed(3)+')';
-          ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(s.x,s.y); ctx.stroke();
-        }
-        if(glow>0.12){
-          ctx.fillStyle='rgba(255,150,150,'+(glow*1.2).toFixed(3)+')';
-          ctx.beginPath(); ctx.arc(p.x,p.y, 1.2+glow*3.4, 0, 6.283); ctx.fill();
-        }
+        var pi = idx(c,r), q = pts[pi], lv = level(q.g);
+        if(c<cols-1) hz[lv].push(pi);
+        if(r<rows-1) vt[lv].push(pi);
+        if(q.g>0.12) dt[lv].push(pi);
+      }
+    }
+    // ...then draw each bucket as one path.
+    for(var L3=0; L3<LEVELS; L3++){
+      var lw = 0.6 + lvlGlow[L3]*1.8, list, n, a2, b2;
+      list = hz[L3];
+      if(list.length){
+        ctx.lineWidth = lw; ctx.strokeStyle = lvlTerra[L3]; ctx.beginPath();
+        for(n=0;n<list.length;n++){ a2=pts[list[n]]; b2=pts[list[n]+1]; ctx.moveTo(a2.x,a2.y); ctx.lineTo(b2.x,b2.y); }
+        ctx.stroke();
+      }
+      list = vt[L3];
+      if(list.length){
+        ctx.lineWidth = lw; ctx.strokeStyle = lvlTeal[L3]; ctx.beginPath();
+        for(n=0;n<list.length;n++){ a2=pts[list[n]]; b2=pts[list[n]+cols]; ctx.moveTo(a2.x,a2.y); ctx.lineTo(b2.x,b2.y); }
+        ctx.stroke();
+      }
+      list = dt[L3];
+      if(list.length){
+        ctx.fillStyle = lvlDot[L3]; ctx.beginPath();
+        for(n=0;n<list.length;n++){ a2=pts[list[n]]; var dr = 1.2+a2.g*3.4; ctx.moveTo(a2.x+dr,a2.y); ctx.arc(a2.x,a2.y, dr, 0, 6.283); }
+        ctx.fill();
       }
     }
 
     for(var tr=0; tr<trail.length; tr++){
-      var pt=trail[tr];
-      var a = pt.life * (tr/trail.length);
+      var pt2=trail[tr];
+      var al = pt2.life * (tr/trail.length);
       var rad = 2 + (tr/trail.length)*16;
-      var g = ctx.createRadialGradient(pt.x,pt.y,0, pt.x,pt.y,rad*2.4);
-      g.addColorStop(0,'rgba('+TEAL+','+(a*0.5).toFixed(3)+')');
-      g.addColorStop(0.4,'rgba('+TERRA+','+(a*0.28).toFixed(3)+')');
+      var g = ctx.createRadialGradient(pt2.x,pt2.y,0, pt2.x,pt2.y,rad*2.4);
+      g.addColorStop(0,'rgba('+TEAL+','+(al*0.5).toFixed(3)+')');
+      g.addColorStop(0.4,'rgba('+TERRA+','+(al*0.28).toFixed(3)+')');
       g.addColorStop(1,'rgba('+TERRA+',0)');
       ctx.fillStyle=g;
-      ctx.beginPath(); ctx.arc(pt.x,pt.y, rad*2.4, 0, 6.283); ctx.fill();
-    }
-    if(mouse.active){
-      // light-blue glowing snowflake cursor.
-      // First paint an opaque dark disc so the red/green grid never shows
-      // through the flake — then the flake and halo are purely light blue.
-      ctx.save();
-      ctx.globalCompositeOperation = 'source-over';
-      var mask = ctx.createRadialGradient(mouse.x,mouse.y,0, mouse.x,mouse.y,40);
-      mask.addColorStop(0,'rgba(10,20,16,0.95)');
-      mask.addColorStop(0.7,'rgba(10,20,16,0.75)');
-      mask.addColorStop(1,'rgba(10,20,16,0)');
-      ctx.fillStyle=mask;
-      ctx.beginPath(); ctx.arc(mouse.x,mouse.y,40,0,6.283); ctx.fill();
-      // light-blue glow halo
-      ctx.globalCompositeOperation = 'lighter';
-      var cg = ctx.createRadialGradient(mouse.x,mouse.y,0, mouse.x,mouse.y,58);
-      cg.addColorStop(0,'rgba(120,195,255,0.6)');
-      cg.addColorStop(0.45,'rgba(90,170,255,0.22)');
-      cg.addColorStop(1,'rgba(90,170,255,0)');
-      ctx.fillStyle=cg;
-      ctx.beginPath(); ctx.arc(mouse.x,mouse.y,58,0,6.283); ctx.fill();
-      // the snowflake itself (slowly rotating)
-      drawFlake(mouse.x, mouse.y, 26, t*0.6);
-      ctx.restore();
+      ctx.beginPath(); ctx.arc(pt2.x,pt2.y, rad*2.4, 0, 6.283); ctx.fill();
     }
 
-    for(var k3=0;k3<ripples.length;k3++){
-      var rp3=ripples[k3];
+    if(ripples.length){
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle='rgba('+TEAL+','+(rp3.life*0.35).toFixed(3)+')';
-      ctx.beginPath(); ctx.arc(rp3.x,rp3.y, rp3.rad, 0, 6.283); ctx.stroke();
+      for(var k3=0;k3<ripples.length;k3++){
+        var rp3=ripples[k3];
+        ctx.strokeStyle='rgba('+TEAL+','+(rp3.life*0.35).toFixed(3)+')';
+        ctx.beginPath(); ctx.arc(rp3.x,rp3.y, rp3.rad, 0, 6.283); ctx.stroke();
+      }
     }
 
     ctx.globalCompositeOperation = 'source-over';
@@ -2085,14 +2116,24 @@ const QZ=(function(){
     mouse.x = e.clientX;
     mouse.y = e.clientY;
     mouse.active = true;
+    if(pointer){
+      pointer.style.transform = 'translate3d('+e.clientX+'px,'+e.clientY+'px,0)';
+      pointer.style.opacity = '1';
+    }
   }
-  function onLeave(){ mouse.active=false; mouse.x=-9999; mouse.y=-9999; }
+  function onLeave(){
+    mouse.active=false; mouse.x=-9999; mouse.y=-9999;
+    if(pointer) pointer.style.opacity = '0';
+  }
 
   var finePointer = window.matchMedia && window.matchMedia('(hover:hover) and (pointer:fine)').matches;
-  if(!reduce && finePointer){ document.body.classList.add('flake-cursor'); }
+  if(!reduce && finePointer){
+    document.body.classList.add('flake-cursor');
+    pointer = makePointer();
+  }
 
   if(!reduce){
-    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mousemove', onMove, {passive:true});
     document.addEventListener('mouseleave', onLeave);
     window.addEventListener('touchmove', function(e){
       if(e.touches[0]){ mouse.x=e.touches[0].clientX; mouse.y=e.touches[0].clientY; mouse.active=true; }
